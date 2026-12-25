@@ -87,7 +87,7 @@ public class AppDetails
     var storeName = productInfo.GetKeyIgnoreCase("common", "name").ToStringSafe();
     return (
       storeName,
-      Utils.SanitizeFilename(storeName)
+      Utils.CreateSafeName(storeName)
     );
   }
 

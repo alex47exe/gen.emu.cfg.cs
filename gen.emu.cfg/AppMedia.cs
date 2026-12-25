@@ -175,6 +175,96 @@ public class AppMedia
     return (picsTask, thumbnailsTask);
   }
 
+  public async Task<IReadOnlyList<MediaAssetItemModel>> DownloadVideosAsync(
+    JsonObject appDetails,
+    bool downloadLow,
+    bool downloadMax,
+    CancellationToken cancelToken = default)
+  {
+    ArgumentNullException.ThrowIfNull(appDetails);
+
+    var movies = appDetails.GetKeyIgnoreCase("movies").ToArraySafe();
+    var results = new List<MediaAssetItemModel>();
+    int count = movies.Count;
+    int number = count;
+    foreach (var movie in movies)
+    {
+      var name = movie.GetKeyIgnoreCase("name").ToStringSafe();
+      var safeName = Utils.CreateSafeName(name);
+      if (string.IsNullOrEmpty(safeName))
+      {
+        safeName = Utils.CreateSafeName(movie.GetKeyIgnoreCase("id").ToStringSafe());
+      }
+
+      var qualities = new List<(bool IsMax, string Suffix)>();
+      if (downloadLow)
+      {
+        qualities.Add((false, "_low_res"));
+      }
+      if (downloadMax)
+      {
+        qualities.Add((true, "_max_res"));
+      }
+
+      foreach (var (isMax, suffix) in qualities)
+      {
+        var qualityKey = isMax ? "max" : "480";
+        var mp4Url = movie.GetKeyIgnoreCase("mp4", qualityKey).ToStringSafe();
+        var webmUrl = movie.GetKeyIgnoreCase("webm", qualityKey).ToStringSafe();
+        string url;
+        string extension;
+        if (!string.IsNullOrEmpty(mp4Url))
+        {
+          url = mp4Url;
+          extension = ".mp4";
+        }
+        else if (!string.IsNullOrEmpty(webmUrl))
+        {
+          url = webmUrl;
+          extension = ".webm";
+        }
+        else
+        {
+          continue;
+        }
+
+        IReadOnlyList<byte> data;
+        try
+        {
+          data = await Utils.WebRequestAsync(
+            url: url,
+            method: Utils.WebMethod.Get,
+            cancelToken: cancelToken
+          ).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+          Log.Instance.Write(Log.Kind.Warning, $"Failed to download video '{url}': {ex.Message}");
+          continue;
+        }
+
+        if (data is null || data.Count == 0)
+        {
+          continue;
+        }
+
+        var baseName = string.IsNullOrEmpty(safeName)
+          ? Utils.CreateSafeName(Utils.GetLastUrlComponent(url))
+          : safeName;
+        var asset = new MediaAssetItemModel
+        {
+          Name = baseName,
+          NameOnDisk = $"{number:00}. {baseName}{suffix}{extension}",
+        };
+        asset.Data.CopyFrom(data);
+        results.Add(asset);
+        number--;
+      }
+    }
+
+    return results;
+  }
+
   static readonly HashSet<string> PreferredVidsNames = [
     "trailer",
     "gameplay",

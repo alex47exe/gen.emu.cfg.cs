@@ -66,6 +66,12 @@ if (ToolArgs.Instance.GetOptions.VerboseLogging)
   Log.Instance.Write(Log.Kind.Debug, $"verbose logging is on!");
 }
 
+if (ToolArgs.Instance.GetOptions.FindAppId)
+{
+  await AppIdFinder.RunAsync(Directory.GetCurrentDirectory()).ConfigureAwait(false);
+  return;
+}
+
 if (ToolArgs.Instance.GetAppIds.Count == 0)
 {
   throw new ArgumentException($"No valid appids were provided");
@@ -193,7 +199,41 @@ async Task OnlineLoginAsync()
   // otherwise we won't get any callbacks/callresults
   UserStatsCustomHandler.RegisterHandler(Client.Instance.GetSteamClient);
 
-  var res = await Auth.Instance.LoginAsync(ToolArgs.Instance.GetOptions.Username, ToolArgs.Instance.GetOptions.Password, ToolArgs.Instance.GetOptions.AnonLogin).ConfigureAwait(false);
+  var opts = ToolArgs.Instance.GetOptions;
+  var username = opts.Username;
+  var password = opts.Password;
+  if (!opts.AnonLogin)
+  {
+    var loginFile = Path.Combine(AppContext.BaseDirectory, "my_login.txt");
+    if ((string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password)) && File.Exists(loginFile))
+    {
+      var lines = File.ReadAllLines(loginFile)
+        .Select(line => line.Trim())
+        .Where(line => line.Length > 0)
+        .ToList();
+      if (lines.Count > 0 && string.IsNullOrEmpty(username))
+      {
+        username = lines[0];
+      }
+      if (lines.Count > 1 && string.IsNullOrEmpty(password))
+      {
+        password = lines[1];
+      }
+    }
+
+    var envUser = Environment.GetEnvironmentVariable("GSE_CFG_USERNAME");
+    var envPassword = Environment.GetEnvironmentVariable("GSE_CFG_PASSWORD");
+    if (!string.IsNullOrEmpty(envUser))
+    {
+      username = envUser;
+    }
+    if (!string.IsNullOrEmpty(envPassword))
+    {
+      password = envPassword;
+    }
+  }
+
+  var res = await Auth.Instance.LoginAsync(username, password, opts.AnonLogin).ConfigureAwait(false);
 
   Log.Instance.Write(Log.Kind.Info, "Connected!");
 
@@ -699,14 +739,21 @@ async Task DownloadMediaAssets(AppInfoModel appModel)
   var lglvl = Log.Instance.StartSteps($"Downloading media assets");
   try
   {
-    var (resicons, resimgs) = AppMedia.Instance.DownloadIconsAndImagesAsync(appModel, ToolArgs.Instance.GetOptions.DownloadIcons, ToolArgs.Instance.GetOptions.DownloadCommonImages);
-    var (respics, respicsth) = AppMedia.Instance.DownloadScreenshotsAsync(appModel, ToolArgs.Instance.GetOptions.DownloadScreenshots, ToolArgs.Instance.GetOptions.DownloadScreenshotsThumbnails);
-    var resvid = ToolArgs.Instance.GetOptions.DownloadVideo
+    var opts = ToolArgs.Instance.GetOptions;
+    bool downloadLow = opts.DownloadVideoLow;
+    bool downloadMax = opts.DownloadVideoMax;
+    var (resicons, resimgs) = AppMedia.Instance.DownloadIconsAndImagesAsync(appModel, opts.DownloadIcons, opts.DownloadCommonImages);
+    var (respics, respicsth) = AppMedia.Instance.DownloadScreenshotsAsync(appModel, opts.DownloadScreenshots, opts.DownloadScreenshotsThumbnails);
+    var resvid = opts.DownloadVideo && !downloadLow && !downloadMax
       ? AppMedia.Instance.DownloadVideoAsync(appModel.Product.AppDetails)
       : Task.FromResult<MediaAssetItemModel?>(null);
-    await Task.WhenAll(respics, respicsth, resicons, resimgs, resvid).ConfigureAwait(false);
+    var resvids = downloadLow || downloadMax
+      ? AppMedia.Instance.DownloadVideosAsync(appModel.Product.AppDetails, downloadLow, downloadMax)
+      : Task.FromResult<IReadOnlyList<MediaAssetItemModel>>(new List<MediaAssetItemModel>());
+    await Task.WhenAll(respics, respicsth, resicons, resimgs, resvid, resvids).ConfigureAwait(false);
 
     appModel.MediaAssets.Video = resvid.Result;
+    appModel.MediaAssets.Videos.CopyFrom(resvids.Result);
 
     int countIcons = appModel.MediaAssets.Icons.Count(ico => ico.Data.Count > 0);
     if (countIcons > 0)
@@ -755,9 +802,11 @@ async Task DownloadMediaAssets(AppInfoModel appModel)
     }
 
     {
-      if (appModel.MediaAssets.Video is not null && appModel.MediaAssets.Video.Data.Count > 0)
+      int countVideos = appModel.MediaAssets.Videos.Count(v => v.Data.Count > 0)
+        + (appModel.MediaAssets.Video is not null && appModel.MediaAssets.Video.Data.Count > 0 ? 1 : 0);
+      if (countVideos > 0)
       {
-        Log.Instance.Write(Log.Kind.Success, $"Downloaded video '{appModel.MediaAssets.Video.NameOnDisk}'");
+        Log.Instance.Write(Log.Kind.Success, $"Downloaded [{countVideos}] video assets");
       }
       else
       {

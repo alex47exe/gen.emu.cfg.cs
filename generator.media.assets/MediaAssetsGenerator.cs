@@ -107,37 +107,44 @@ public class MediaAssetsGenerator : IGenerator
   async Task SaveMedia()
   {
     var icons = appInfoModel.MediaAssets.Icons
-      .Where(sc => sc.Data.Count > 0 && sc.NameOnDisk.Length > 0);
+      .Where(sc => sc.Data.Count > 0 && sc.NameOnDisk.Length > 0)
+      .ToList();
 
     var imgs = appInfoModel.MediaAssets.CommonImages
-      .Where(sc => sc.Data.Count > 0 && sc.NameOnDisk.Length > 0);
+      .Where(sc => sc.Data.Count > 0 && sc.NameOnDisk.Length > 0)
+      .ToList();
 
     var scrn = appInfoModel.MediaAssets.Screenshots
-      .Where(sc => sc.Data.Count > 0 && sc.NameOnDisk.Length > 0);
+      .Where(sc => sc.Data.Count > 0)
+      .ToList();
 
     var thumbs = appInfoModel.MediaAssets.ScreenshotsThumbnails
-      .Where(sc => sc.Data.Count > 0 && sc.NameOnDisk.Length > 0);
+      .Where(sc => sc.Data.Count > 0)
+      .ToList();
 
-    var assetsPack = new[] { icons, imgs, scrn, thumbs }
-      .Zip([iconsFolder, commonImagesFolder, screenshotsFolder, screenshotsThumbnailsFolder]);
+    var videos = appInfoModel.MediaAssets.Videos
+      .Where(v => v.Data.Count > 0 && v.NameOnDisk.Length > 0)
+      .ToList();
 
-    foreach (var (assetCollection, assetFolder) in assetsPack)
+    if (icons.Count > 0)
     {
-      if (assetCollection.Any())
-      {
-        Directory.CreateDirectory(assetFolder);
-      }
+      Directory.CreateDirectory(iconsFolder);
     }
-
+    if (imgs.Count > 0)
     {
-      bool gotVid = appInfoModel.MediaAssets.Video is not null
-        && appInfoModel.MediaAssets.Video.Data.Count > 0
-        && appInfoModel.MediaAssets.Video.NameOnDisk.Length > 0;
-
-      if (gotVid)
-      {
-        Directory.CreateDirectory(promoVidFolder);
-      }
+      Directory.CreateDirectory(commonImagesFolder);
+    }
+    if (scrn.Count > 0)
+    {
+      Directory.CreateDirectory(screenshotsFolder);
+    }
+    if (thumbs.Count > 0)
+    {
+      Directory.CreateDirectory(screenshotsThumbnailsFolder);
+    }
+    if (videos.Count > 0 || (appInfoModel.MediaAssets.Video is not null && appInfoModel.MediaAssets.Video.Data.Count > 0))
+    {
+      Directory.CreateDirectory(promoVidFolder);
     }
 
     static async Task WriteAssetAsync(string basePath, MediaAssetItemModel? assetItem, CancellationToken ct)
@@ -152,19 +159,74 @@ public class MediaAssetsGenerator : IGenerator
     }
 
     List<Task> tasks = [];
-    foreach (var (assetCollection, assetFolder) in assetsPack)
+    if (icons.Count > 0)
     {
-      var task = Utils.ParallelJobsAsync(assetCollection, async (assetItem, _, _, ct) =>
+      tasks.Add(Utils.ParallelJobsAsync(icons, async (assetItem, _, _, ct) =>
       {
-        await WriteAssetAsync(assetFolder, assetItem, ct).ConfigureAwait(false);
-      }, 4, 5);
-      tasks.Add(task);
+        await WriteAssetAsync(iconsFolder, assetItem, ct).ConfigureAwait(false);
+      }, 4, 5));
     }
-
-    tasks.Add(WriteAssetAsync(promoVidFolder, appInfoModel.MediaAssets.Video, default));
+    if (imgs.Count > 0)
+    {
+      tasks.Add(Utils.ParallelJobsAsync(imgs, async (assetItem, _, _, ct) =>
+      {
+        await WriteAssetAsync(commonImagesFolder, assetItem, ct).ConfigureAwait(false);
+      }, 4, 5));
+    }
+    if (scrn.Count > 0)
+    {
+      int screenshotCount = scrn.Count;
+      tasks.Add(Utils.ParallelJobsAsync(scrn, async (assetItem, jobIdx, _, ct) =>
+      {
+        int number = screenshotCount - jobIdx;
+        var filename = $"screenshot {number:00}.jpg";
+        await File.WriteAllBytesAsync(Path.Combine(screenshotsFolder, filename), [.. assetItem.Data], ct).ConfigureAwait(false);
+      }, 5, 5));
+    }
+    if (thumbs.Count > 0)
+    {
+      int thumbCount = thumbs.Count;
+      tasks.Add(Utils.ParallelJobsAsync(thumbs, async (assetItem, jobIdx, _, ct) =>
+      {
+        int number = thumbCount - jobIdx;
+        var filename = $"screenshot {number:00} _ small.jpg";
+        await File.WriteAllBytesAsync(Path.Combine(screenshotsThumbnailsFolder, filename), [.. assetItem.Data], ct).ConfigureAwait(false);
+      }, 5, 5));
+    }
+    if (videos.Count > 0)
+    {
+      tasks.Add(Utils.ParallelJobsAsync(videos, async (assetItem, _, _, ct) =>
+      {
+        await WriteAssetAsync(promoVidFolder, assetItem, ct).ConfigureAwait(false);
+      }, 2, 5));
+    }
+    if (appInfoModel.MediaAssets.Video is not null)
+    {
+      tasks.Add(WriteAssetAsync(promoVidFolder, appInfoModel.MediaAssets.Video, default));
+    }
 
     await Task.WhenAll(tasks).ConfigureAwait(false);
 
+    if (thumbs.Count > 0)
+    {
+      var thumbZipPath = Path.Combine(baseFolder, "app_screens", "thumbs.zip");
+      if (File.Exists(thumbZipPath))
+      {
+        File.Delete(thumbZipPath);
+      }
+      System.IO.Compression.ZipFile.CreateFromDirectory(screenshotsThumbnailsFolder, thumbZipPath);
+      foreach (var entry in Directory.GetFileSystemEntries(screenshotsThumbnailsFolder))
+      {
+        if (Directory.Exists(entry))
+        {
+          Directory.Delete(entry, recursive: true);
+        }
+        else
+        {
+          File.Delete(entry);
+        }
+      }
+    }
   }
 
   Task SaveInventoryItemsIcons()

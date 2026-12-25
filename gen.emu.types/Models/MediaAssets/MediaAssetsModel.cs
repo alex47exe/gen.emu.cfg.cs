@@ -61,4 +61,8 @@ public class MediaAssetsModel
   // Promo, trailer, showcase, etc...
   public MediaAssetItemModel? Video { get; set; }
 
+  [JsonInclude]
+  public IReadOnlyList<MediaAssetItemModel> Videos { get; private set; } =
+    new List<MediaAssetItemModel>();
+
 }

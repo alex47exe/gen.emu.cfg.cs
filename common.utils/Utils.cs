@@ -626,6 +626,33 @@ public static class Utils
     return new string(filename.Where(c => !WinInvalidFileNameChars().Contains(c)).ToArray());
   }
 
+  public static string CreateSafeName(string name)
+  {
+    if (string.IsNullOrEmpty(name))
+    {
+      return string.Empty;
+    }
+
+    const string allowed = "`~!@#$%&()-_=+[]{};',. \t";
+    var builder = new StringBuilder(name.Length);
+    foreach (var c in name)
+    {
+      if (char.IsLetterOrDigit(c) || allowed.Contains(c))
+      {
+        builder.Append(c);
+      }
+    }
+
+    var result = builder.ToString().TrimEnd();
+    result = result.TrimEnd('.');
+    result = result.Replace('\t', ' ');
+    while (result.Contains("  ", StringComparison.Ordinal))
+    {
+      result = result.Replace("  ", " ", StringComparison.Ordinal);
+    }
+    return result;
+  }
+
   public static Tatt? GetEnumAttribute<Tatt, Tenum>(this Tenum val)
     where Tatt: Attribute
     where Tenum : Enum
