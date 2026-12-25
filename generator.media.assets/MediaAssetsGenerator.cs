@@ -56,7 +56,7 @@ public class MediaAssetsGenerator : IGenerator
 
   public Task Setup(string basepath)
   {
-    baseFolder = Path.Combine(basepath, "media_assets");
+    baseFolder = Path.Combine(basepath, "steam_misc");
     return Task.CompletedTask;
   }
 
@@ -64,17 +64,17 @@ public class MediaAssetsGenerator : IGenerator
   {
     this.appInfoModel = appInfoModel;
 
-    iconsFolder = Path.Combine(baseFolder, "icons");
-    commonImagesFolder = Path.Combine(baseFolder, "backgrounds");
-    
-    screenshotsFolder = Path.Combine(baseFolder, "screenshots", "pics");
-    screenshotsThumbnailsFolder = Path.Combine(baseFolder, "screenshots", "thumbnails");
-    
-    promoVidFolder = Path.Combine(baseFolder, "promo_video");
-    
+    iconsFolder = Path.Combine(baseFolder, "app_images");
+    commonImagesFolder = Path.Combine(baseFolder, "app_images");
+
+    screenshotsFolder = Path.Combine(baseFolder, "app_screens");
+    screenshotsThumbnailsFolder = Path.Combine(baseFolder, "app_screens", "thumbs");
+
+    promoVidFolder = Path.Combine(baseFolder, "app_videos");
+
     inventoryImagesFolder = Path.Combine(baseFolder, "inventory_images", "small");
     inventoryImagesLargeFolder = Path.Combine(baseFolder, "inventory_images", "large");
-    
+
     achievementsIconsUnlockedFolder = Path.Combine(baseFolder, "achievements_icons", "unlocked");
     achievementsIconsLockedFolder = Path.Combine(baseFolder, "achievements_icons", "locked");
 

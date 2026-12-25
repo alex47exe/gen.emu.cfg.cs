@@ -37,7 +37,7 @@ public class AchievementWatcherGenerator : IGenerator
 
   public Task Setup(string basepath)
   {
-    baseFolder = Path.Combine(basepath, "Achievement Watcher", "steam_cache", "schema");
+    baseFolder = Path.Combine(basepath, "steam_misc", "extra_acw", "steam_cache", "schema");
 
     return Task.CompletedTask;
   }
@@ -56,8 +56,39 @@ public class AchievementWatcherGenerator : IGenerator
     ParseSupportedLangs();
     FindSmallIconHash();
     GenerateAllSchemas();
+    PackageSchemas();
 
     return Task.CompletedTask;
+  }
+
+  void PackageSchemas()
+  {
+    var extraAcwDir = Path.GetFullPath(Path.Combine(baseFolder, "..", ".."));
+    if (!Directory.Exists(extraAcwDir))
+    {
+      return;
+    }
+
+    var zipPath = Path.Combine(Path.GetDirectoryName(extraAcwDir)!, "extra_acw.zip");
+    if (File.Exists(zipPath))
+    {
+      File.Delete(zipPath);
+    }
+
+    System.IO.Compression.ZipFile.CreateFromDirectory(extraAcwDir, zipPath);
+    foreach (var entry in Directory.GetFileSystemEntries(extraAcwDir))
+    {
+      if (Directory.Exists(entry))
+      {
+        Directory.Delete(entry, recursive: true);
+      }
+      else
+      {
+        File.Delete(entry);
+      }
+    }
+
+    File.Move(zipPath, Path.Combine(extraAcwDir, "extra_acw.zip"));
   }
 
   public Task Cleanup()

@@ -37,8 +37,40 @@ public class ToolArgs
     public bool RestoreFromBackup { get; private set; }
 
     [Option("reldir", Default = false, Required = false,
-      HelpText = "use current working directory to the current working directory")]
+      HelpText = "use current working directory for the output")]
     public bool UseRelativeOutputDir { get; private set; }
+
+    [Option("relout", Default = false, Required = false,
+      HelpText = "write _OUTPUT relative to the current working directory")]
+    public bool RelativeOutputDir { get; private set; }
+
+    [Option("relraw", Default = false, Required = false,
+      HelpText = "write generated files directly to the current working directory")]
+    public bool RelativeRawOutputDir { get; private set; }
+
+    [Option("preset", Default = 1, Required = false,
+      HelpText = "preset folder number under _DEFAULT to copy (default 1)")]
+    public int PresetNumber { get; private set; } = 1;
+
+    [Option("name", Default = false, Required = false,
+      HelpText = "use '<safe app name> _ <appid>' as the output folder name")]
+    public bool UseAppNameInOutputDir { get; private set; }
+
+    [Option("clr", Default = false, Required = false,
+      HelpText = "delete the output folder before generating")]
+    public bool CleanOutput { get; private set; }
+
+    [Option("skipclouddirs", Default = false, Required = false,
+      HelpText = "skip generating cloud-save directories")]
+    public bool SkipCloudDirs { get; private set; }
+
+    [Option("tok", Default = false, Required = false,
+      HelpText = "save the Steam refresh token for later logins")]
+    public bool SaveRefreshToken { get; private set; }
+
+    [Option("find", Default = false, Required = false,
+      HelpText = "search for an appid using store search results")]
+    public bool FindAppId { get; private set; }
     
 
 
@@ -95,6 +127,82 @@ public class ToolArgs
     [Option("vid", Default = false, Required = false,
       HelpText = "download the first video available for each app: trailer, gameplay, announcement, etc...")]
     public bool DownloadVideo { get; private set; }
+
+    [Option("vidlow", Default = false, Required = false,
+      HelpText = "download low-resolution app videos")]
+    public bool DownloadVideoLow { get; private set; }
+
+    [Option("vidmax", Default = false, Required = false,
+      HelpText = "download maximum-resolution app videos")]
+    public bool DownloadVideoMax { get; private set; }
+
+    [Option("scx", Default = false, Required = false,
+      HelpText = "download Steam Card Exchange market images")]
+    public bool DownloadScx { get; private set; }
+
+    [Option("acw", Default = false, Required = false,
+      HelpText = "generate and package Achievement Watcher schemas")]
+    public bool GenerateAchievementWatcher { get; private set; }
+
+    [Option("cdx", Default = false, Required = false,
+      HelpText = "generate CODEX API-only steam_emu.ini")]
+    public bool GenerateCodex { get; private set; }
+
+    [Option("cdx_sc", Default = false, Required = false,
+      HelpText = "generate CODEX SteamClient steam_emu.ini")]
+    public bool GenerateCodexSteamClient { get; private set; }
+
+    [Option("cdx_all", Default = false, Required = false,
+      HelpText = "generate all CODEX profiles")]
+    public bool GenerateCodexAll { get; private set; }
+
+    [Option("rne", Default = false, Required = false,
+      HelpText = "generate RUNE regular steam_emu.ini")]
+    public bool GenerateRune { get; private set; }
+
+    [Option("rne_steak", Default = false, Required = false,
+      HelpText = "generate RUNE Steakclient config")]
+    public bool GenerateRuneSteakClient { get; private set; }
+
+    [Option("rne_sc", Default = false, Required = false,
+      HelpText = "generate RUNE SteamClient config")]
+    public bool GenerateRuneSteamClient { get; private set; }
+
+    [Option("rne_all", Default = false, Required = false,
+      HelpText = "generate all RUNE profiles")]
+    public bool GenerateRuneAll { get; private set; }
+
+    [Option("tenoke", Default = false, Required = false,
+      HelpText = "generate TENOKE tenoke.ini")]
+    public bool GenerateTenoke { get; private set; }
+
+    [Option("onlinefix", Default = false, Required = false,
+      HelpText = "generate OnlineFix.ini")]
+    public bool GenerateOnlineFix { get; private set; }
+
+    [Option("ali213", Default = false, Required = false,
+      HelpText = "generate ALI213 SteamConfig.ini")]
+    public bool GenerateAli213 { get; private set; }
+
+    [Option("creamapi", Default = false, Required = false,
+      HelpText = "generate CreamAPI cream_api.ini")]
+    public bool GenerateCreamApi { get; private set; }
+
+    [Option("smokeapi", Default = false, Required = false,
+      HelpText = "generate legacy SmokeAPI v4 config")]
+    public bool GenerateSmokeApi { get; private set; }
+
+    [Option("smoke", Default = false, Required = false,
+      HelpText = "generate Smoke v5 config")]
+    public bool GenerateSmoke { get; private set; }
+
+    [Option("smoke_all", Default = false, Required = false,
+      HelpText = "generate both SmokeAPI v4 and Smoke v5 configs")]
+    public bool GenerateSmokeAll { get; private set; }
+
+    [Option("emu_all", Default = false, Required = false,
+      HelpText = "generate configs for all supported extra emulators")]
+    public bool GenerateAllEmulators { get; private set; }
     
     [Option("invicons", Default = false, Required = false,
       HelpText = "download small inventory icons (WARNING takes long time)")]
@@ -170,7 +278,7 @@ public class ToolArgs
       }
       else
       {
-        strings.Add(arg);
+        strings.AddRange(NormalizeArg(arg));
       }
     }
 
@@ -225,6 +333,76 @@ public class ToolArgs
       .WithParsed(opt => options = opt)
       .WithNotParsed(OnError)
       ;
+  }
+
+  static IEnumerable<string> NormalizeArg(string arg)
+  {
+    if (string.IsNullOrEmpty(arg))
+    {
+      yield break;
+    }
+
+    var lower = arg.ToLowerInvariant();
+    if (lower is "-def1" or "-def2" or "-def3" or "-def4" or "-def5")
+    {
+      yield return "--preset";
+      yield return lower[^1..];
+      yield break;
+    }
+
+    var aliases = new Dictionary<string, string[]>
+    {
+      ["-anon"] = ["--anon"],
+      ["-tok"] = ["--tok"],
+      ["-find"] = ["--find"],
+      ["-scr"] = ["--scrn", "--thumbs"],
+      ["-vids_low"] = ["--vidlow", "--vid"],
+      ["-vids_max"] = ["--vidmax", "--vid"],
+      ["-img"] = ["--imgs"],
+      ["-name"] = ["--name"],
+      ["-scx"] = ["--scx"],
+      ["-acw"] = ["--acw"],
+      ["-clr"] = ["--clr"],
+      ["-rel_out"] = ["--relout"],
+      ["-rel_raw"] = ["--relraw"],
+      ["-skip_ach"] = ["--nostatsach", "--noachicon"],
+      ["-skip_con"] = ["--nocontroller"],
+      ["-skip_inv"] = ["--noinv"],
+      ["-skip_cld"] = ["--skipclouddirs"],
+      ["-cdx"] = ["--cdx"],
+      ["-cdx_sc"] = ["--cdx_sc"],
+      ["-cdx_steamclient"] = ["--cdx_sc"],
+      ["-cdx_all"] = ["--cdx_all"],
+      ["-rne"] = ["--rne"],
+      ["-rne_steak"] = ["--rne_steak"],
+      ["-rne_steakclient"] = ["--rne_steak"],
+      ["-rne_sc"] = ["--rne_sc"],
+      ["-rne_steamclient"] = ["--rne_sc"],
+      ["-rne_all"] = ["--rne_all"],
+      ["-tenoke"] = ["--tenoke"],
+      ["-tnk"] = ["--tenoke"],
+      ["-onlinefix"] = ["--onlinefix"],
+      ["-onfix"] = ["--onlinefix"],
+      ["-ali213"] = ["--ali213"],
+      ["-creamapi"] = ["--creamapi"],
+      ["-cream"] = ["--creamapi"],
+      ["-smokeapi"] = ["--smokeapi"],
+      ["-smoke"] = ["--smoke"],
+      ["-smoke_v5"] = ["--smoke"],
+      ["-smoke_all"] = ["--smoke_all"],
+      ["-emu_all"] = ["--emu_all"],
+    };
+
+    if (aliases.TryGetValue(lower, out var replacement))
+    {
+      foreach (var item in replacement)
+      {
+        yield return item;
+      }
+      yield break;
+    }
+
+    yield return arg;
   }
 
 }

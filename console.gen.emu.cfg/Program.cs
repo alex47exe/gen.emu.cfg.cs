@@ -70,18 +70,27 @@ if (ToolArgs.Instance.GetAppIds.Count == 0)
   throw new ArgumentException($"No valid appids were provided");
 }
 
+IGenerator[] runGenerators = ToolArgs.Instance.GetOptions.GenerateAchievementWatcher
+  ? generators
+  : generators.Where(g => g is not AchievementWatcherGenerator).ToArray();
+
 bool isRestoreFromBackup = ToolArgs.Instance.GetOptions.RestoreFromBackup || ToolArgs.Instance.GetOptions.IsOfflineMode;
 
-string baseFolder = Utils.GetExeDir(ToolArgs.Instance.GetOptions.UseRelativeOutputDir);
+bool relativeOutput = ToolArgs.Instance.GetOptions.RelativeOutputDir || ToolArgs.Instance.GetOptions.UseRelativeOutputDir;
+bool relativeRaw = ToolArgs.Instance.GetOptions.RelativeRawOutputDir;
+string toolBaseFolder = Utils.GetExeDir(relativeOutput || relativeRaw);
+string outputRoot = relativeRaw
+  ? Directory.GetCurrentDirectory()
+  : Path.Combine(toolBaseFolder, "_OUTPUT");
 
 if (!ToolArgs.Instance.GetOptions.IsOfflineMode)
 {
   await OnlineLoginAsync().ConfigureAwait(false);
 }
 
-TopOwners.Instance.Init(baseFolder);
+TopOwners.Instance.Init(toolBaseFolder);
 
-var backupFolder = Path.Combine(baseFolder, BACKUPS_FOLDER_NAME);
+var backupFolder = Path.Combine(toolBaseFolder, BACKUPS_FOLDER_NAME);
 
 foreach (var appid in ToolArgs.Instance.GetAppIds)
 {
@@ -141,8 +150,25 @@ foreach (var appid in ToolArgs.Instance.GetAppIds)
     Log.Instance.WriteException(e);
   }
 
+  string outputDirName = appModel.AppId.ToString(CultureInfo.InvariantCulture);
+  if (ToolArgs.Instance.GetOptions.UseAppNameInOutputDir && !string.IsNullOrEmpty(appModel.Product.NameOnDisk))
+  {
+    outputDirName = $"{appModel.Product.NameOnDisk} _ {appModel.AppId}";
+  }
+
+  string outputDir = relativeRaw
+    ? Directory.GetCurrentDirectory()
+    : Path.Combine(outputRoot, outputDirName);
+
+  if (!relativeRaw && ToolArgs.Instance.GetOptions.CleanOutput && Directory.Exists(outputDir))
+  {
+    Directory.Delete(outputDir, recursive: true);
+  }
+
+  PresetManager.CopyPreset(outputDir, appModel.AppId, ToolArgs.Instance.GetOptions.PresetNumber, relativeOutput || relativeRaw);
+
   // TODO EXTRA ARGS
-  await GeneratorsRunner.Instance.RunForAppAsync(appModel, Path.Combine(baseFolder, "generated", $"{appModel.Product.NameOnDisk}-{appModel.AppId}"), args, generators).ConfigureAwait(false);
+  await GeneratorsRunner.Instance.RunForAppAsync(appModel, outputDir, args, runGenerators).ConfigureAwait(false);
 
   Log.Instance.EndSteps(lglvapp, $"done");
 }
@@ -159,8 +185,8 @@ return;
 
 async Task OnlineLoginAsync()
 {
-  Client.Instance.Init(baseFolder);
-  Auth.Instance.Init(baseFolder);
+  Client.Instance.Init(toolBaseFolder);
+  Auth.Instance.Init(toolBaseFolder);
 
   // this must be done before the background callbacks handling thread is spawned
   // otherwise we won't get any callbacks/callresults
@@ -382,6 +408,8 @@ void ParseUserFilesystem(AppInfoModel appModel)
   try
   {
     var (SaveFiles, SaveFileOverrides) = UserFileSystem.Instance.ParseUserFileSystem(appModel.Product.ProductInfo);
+    appModel.UserFilesystem.OriginalSchema = appModel.Product.ProductInfo
+      .GetKeyIgnoreCase("ufs").ToObjSafe();
     appModel.UserFilesystem.SaveFiles.CopyFrom(SaveFiles);
     appModel.UserFilesystem.SaveFileOverrides.CopyFrom(SaveFileOverrides);
 

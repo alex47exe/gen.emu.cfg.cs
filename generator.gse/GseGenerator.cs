@@ -32,6 +32,10 @@ public class GseGenerator : IGenerator
       HelpText = "disable creating cloud dirs")]
     public bool NoCreateCloudDirs { get; private set; }
 
+    [Option("skipclouddirs", Default = false, Required = false,
+      HelpText = "skip writing cloud-save directories to configs.app.ini")]
+    public bool SkipCloudDirs { get; private set; }
+
   }
 
   const string ACHIEVEMENT_IMAGE_FOLDER_NAME = "img";
@@ -54,8 +58,6 @@ public class GseGenerator : IGenerator
   string achievementsImagesFolder = string.Empty;
 
   List<string> supportedLangs = [];
-
-  readonly IniManager iniFiles = new();
 
   Options options = new();
 
@@ -81,13 +83,19 @@ public class GseGenerator : IGenerator
 
   public Task ParseArgs(IEnumerable<string> args)
   {
+    var parsedArgs = args
+      .Select(arg => arg.Equals("-skip_cld", StringComparison.OrdinalIgnoreCase)
+        ? "--skipclouddirs"
+        : arg)
+      .ToList();
+
     var parser = new Parser(settings =>
     {
       settings.IgnoreUnknownArguments = true;
       settings.ParsingCulture = CultureInfo.InvariantCulture;
     });
     parser
-      .ParseArguments<Options>(args)
+      .ParseArguments<Options>(parsedArgs)
       .WithParsed(opt => options = opt)
       ;
     // TODO
@@ -96,10 +104,9 @@ public class GseGenerator : IGenerator
 
   public Task Setup(string basepath)
   {
-    baseFolder = Path.Combine(basepath, "gse");
-    Directory.CreateDirectory(baseFolder);
+    baseFolder = basepath;
 
-    extraInfoFolder = Path.Combine(baseFolder, "extra_info");
+    extraInfoFolder = Path.Combine(baseFolder, "steam_misc", "app_info");
 
     settingsFolder = Path.Combine(baseFolder, "steam_settings");
     controllerFolder = Path.Combine(settingsFolder, "controller");
@@ -123,8 +130,11 @@ public class GseGenerator : IGenerator
     SaveSupportedLanguages();
     SaveBranches();
     SaveDlcs();
-    SaveUfs("Windows", "win");
-    SaveUfs("Linux", "linux");
+    if (!options.SkipCloudDirs)
+    {
+      SaveUfs("Windows", "win");
+      SaveUfs("Linux", "linux");
+    }
     ParseAndSaveController();
     SaveStats(appInfoModel.StatsAndAchievements.Stats);
     ProcessCmdlineArgs();
@@ -137,31 +147,25 @@ public class GseGenerator : IGenerator
   {
     if (options.DisableNetworking)
     {
-      var mainConn = iniFiles.GetSection("configs.main.ini", "main::connectivity");
-      mainConn["disable_lan_only"] = ("0", "prevent hooking OS networking APIs and allow any external requests");
-      mainConn["disable_networking"] = ("1", "disable all steam networking interface functionality");
-      mainConn["disable_sharing_stats_with_gameserver"] = ("1", "prevent sharing stats and achievements with any game server, this also disables the interface ISteamGameServerStats");
-      mainConn["disable_source_query"] = ("1", "do not send server details to the server browser, only works for game servers");
-      mainConn["share_leaderboards_over_network"] = ("0", "enable sharing leaderboards scores with people playing the same game on the same network");
+      var mainConnFile = Path.Combine(settingsFolder, "configs.main.ini");
+      IniFile.SetValue(mainConnFile, "main::connectivity", "disable_lan_only", "0");
+      IniFile.SetValue(mainConnFile, "main::connectivity", "disable_networking", "1");
+      IniFile.SetValue(mainConnFile, "main::connectivity", "disable_sharing_stats_with_gameserver", "1");
+      IniFile.SetValue(mainConnFile, "main::connectivity", "disable_source_query", "1");
+      IniFile.SetValue(mainConnFile, "main::connectivity", "share_leaderboards_over_network", "0");
     }
 
     if (options.NoCreateCloudDirs)
     {
-      var appCloud = iniFiles.GetSection("configs.app.ini", "app::cloud_save::general");
-      appCloud["create_default_dir"] = ("0", "should the emu create the default directory for cloud saves on startup '[Steam Install]/userdata/{Steam3AccountID}/{AppID}/'");
-      appCloud["create_specific_dirs"] = ("0", "should the emu create the directories specified in the cloud saves section of the current OS on startup");
+      var appFile = Path.Combine(settingsFolder, "configs.app.ini");
+      IniFile.SetValue(appFile, "app::cloud_save::general", "create_default_dir", "0");
+      IniFile.SetValue(appFile, "app::cloud_save::general", "create_specific_dirs", "0");
     }
 
   }
 
   public Task Cleanup()
   {
-    if (iniFiles.Count > 0)
-    {
-      Directory.CreateDirectory(settingsFolder);
-      iniFiles.WriteAllFiles(settingsFolder);
-    }
-
     appInfoModel = null!;
 
     extraInfoFolder = string.Empty;
@@ -173,8 +177,6 @@ public class GseGenerator : IGenerator
     achievementsImagesFolder = string.Empty;
 
     supportedLangs.Clear();
-
-    iniFiles.Clear();
 
     return Task.CompletedTask;
   }
@@ -190,20 +192,11 @@ public class GseGenerator : IGenerator
 
   void SaveExtraInfo()
   {
-    bool gotAny =
-      appInfoModel.LaunchConfigurations.Count > 0
-      || appInfoModel.Product.ProductInfo.Count > 0
-      || appInfoModel.Product.AppDetails.Count > 0;
-    if (!gotAny)
-    {
-      return;
-    }
-
     Directory.CreateDirectory(extraInfoFolder);
 
-    static void WriteObj(JsonObject obj, string filepath)
+    static void WriteObj(JsonNode? obj, string filepath)
     {
-      if (obj.Count == 0)
+      if (obj is null || obj.GetValueKind() != JsonValueKind.Object || obj.AsObject().Count == 0)
       {
         return;
       }
@@ -211,9 +204,42 @@ public class GseGenerator : IGenerator
       Utils.WriteJson(obj, filepath);
     }
 
-    WriteObj(appInfoModel.LaunchConfigurations, Path.Combine(extraInfoFolder, "launch_config.json"));
-    WriteObj(appInfoModel.Product.ProductInfo, Path.Combine(extraInfoFolder, "product_info.json"));
-    WriteObj(appInfoModel.Product.AppDetails, Path.Combine(extraInfoFolder, "app_details.json"));
+    WriteObj(appInfoModel.LaunchConfigurations, Path.Combine(extraInfoFolder, "config_launch.json"));
+    WriteObj(appInfoModel.Product.ProductInfo, Path.Combine(extraInfoFolder, "app_product_info.json"));
+
+    var supportedLanguages = appInfoModel.Product.ProductInfo
+      .GetKeyIgnoreCase("common", "supported_languages")
+      ?.DeepClone();
+    WriteObj(supportedLanguages, Path.Combine(extraInfoFolder, "common_supported_languages.json"));
+
+    var ufs = appInfoModel.UserFilesystem.OriginalSchema;
+    WriteObj(ufs, Path.Combine(extraInfoFolder, "config_ufs.json"));
+
+    if (appInfoModel.Dlcs.Count > 0)
+    {
+      var dlcProductInfo = new JsonObject();
+      foreach (var (dlcId, dlc) in appInfoModel.Dlcs)
+      {
+        if (dlc.ProductInfo.Count > 0)
+        {
+          dlcProductInfo[dlcId.ToString(CultureInfo.InvariantCulture)] = dlc.ProductInfo.DeepClone();
+        }
+      }
+      WriteObj(dlcProductInfo, Path.Combine(extraInfoFolder, "dlc_product_info.json"));
+    }
+
+    if (appInfoModel.Product.AppDetails.Count > 0)
+    {
+      var appDetailsWrapper = new JsonObject
+      {
+        [appInfoModel.AppId.ToString(CultureInfo.InvariantCulture)] = new JsonObject
+        {
+          ["success"] = true,
+          ["data"] = appInfoModel.Product.AppDetails.DeepClone(),
+        },
+      };
+      WriteObj(appDetailsWrapper, Path.Combine(extraInfoFolder, "app_details.json"));
+    }
   }
 
   public void SaveStats(IEnumerable<StatModel> statsModels)
@@ -375,16 +401,25 @@ public class GseGenerator : IGenerator
   {
     var dlcs = appInfoModel.Dlcs
       .Where(d => d.Key != 0)
-      .Select(d =>
-        new KeyValuePair<string, (string, string?)>(
-          d.Key.ToString(CultureInfo.InvariantCulture), (d.Value.NameInStore, null)
-        )
-      );
+      .Select(d => new KeyValuePair<string, string>(
+        d.Key.ToString(CultureInfo.InvariantCulture), d.Value.NameInStore
+      ))
+      .Where(d => !string.IsNullOrEmpty(d.Value))
+      .ToList();
 
-    var dlcSection = iniFiles.GetSection("configs.app.ini", "app::dlcs");
-    dlcSection["unlock_all"] = ("0", "should the emu report all DLCs as unlocked");
-    dlcSection.CopyFrom(dlcs);
+    var appFile = Path.Combine(settingsFolder, "configs.app.ini");
+    IniFile.SetValue(appFile, "app::dlcs", "unlock_all", "0");
+    if (dlcs.Count == 0)
+    {
+      return;
+    }
 
+    Directory.CreateDirectory(settingsFolder);
+    IniFile.AppendLinesToSection(
+      appFile,
+      "app::dlcs",
+      dlcs.Select(d => $"{d.Key}={d.Value}")
+    );
   }
 
   void SaveUfs(string platform, string iniSectionSuffix)
@@ -560,14 +595,15 @@ public class GseGenerator : IGenerator
     }
 
     var pathsMap = paths
-      .Select((p, idx) =>
-        new KeyValuePair<string, (string, string?)>(
-          $"dir{idx + 1}", (p, null)
-        )
-      );
+      .Select((p, idx) => $"{$"dir{idx + 1}"}={p}")
+      .ToList();
 
-    var cloudSavesSection = iniFiles.GetSection("configs.app.ini", $"app::cloud_save::{iniSectionSuffix}");
-    cloudSavesSection.CopyFrom(pathsMap);
+    Directory.CreateDirectory(settingsFolder);
+    IniFile.ReplaceSection(
+      Path.Combine(settingsFolder, "configs.app.ini"),
+      $"app::cloud_save::{iniSectionSuffix}",
+      pathsMap
+    );
   }
 
   readonly static string[] supported_controllers_types = [ // in order of preference

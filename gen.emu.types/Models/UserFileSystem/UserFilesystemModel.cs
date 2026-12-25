@@ -9,6 +9,8 @@ namespace gen.emu.types.Models.UserFileSystem;
 
 public class UserFilesystemModel
 {
+  public System.Text.Json.Nodes.JsonObject OriginalSchema { get; set; } = new();
+
   [JsonInclude]
   public IReadOnlyList<SaveFileModel> SaveFiles { get; private set; } =
     new List<SaveFileModel>();
