@@ -19,6 +19,7 @@ const string BACKUPS_FOLDER_NAME = "backup";
 
 IGenerator[] generators = [
   new GseGenerator(),
+  new ExtraEmulatorsGenerator(),
   new AchievementWatcherGenerator(),
   new MediaAssetsGenerator(),
 ];
