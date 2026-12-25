@@ -590,10 +590,11 @@ async Task GetStatsAndAchievementsSchemaAsync(AppInfoModel appModel)
     try
     {
       Log.Instance.Write(Log.Kind.Debug, $"Trying to get info from owner ID {item}");
-      var (obj, stats, achs) = await AppStats.Instance.GetUserStatsAsync(appModel.AppId, item).ConfigureAwait(false);
+      var (obj, stats, achs, groups) = await AppStats.Instance.GetUserStatsAsync(appModel.AppId, item).ConfigureAwait(false);
       appModel.StatsAndAchievements.OriginalSchema = obj;
       appModel.StatsAndAchievements.Stats.CopyFrom(stats);
       appModel.StatsAndAchievements.Achievements.CopyFrom(achs);
+      appModel.StatsAndAchievements.AchievementGroups.CopyFrom(groups);
       Log.Instance.StartSteps();
       Log.Instance.Write(Log.Kind.Debug, $"done");
       Log.Instance.EndSteps();

@@ -25,6 +25,8 @@ public class StatModel
 {
   public int Id { get; set; } = -1;
 
+  public string SchemaGroup { get; set; } = string.Empty;
+
   public string InternalName { get; set; } = string.Empty;
 
   public string FriendlyDisplayName { get; set; } = string.Empty;

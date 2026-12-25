@@ -45,11 +45,17 @@ foreach (var item in filepaths)
     Directory.CreateDirectory(backupFolder);
     Utils.WriteJson(vdfObj, Path.Combine(backupFolder, "converted.json"));
 
-    var (stats, achs) = await AppStats.Instance.ParseStatsSchemaAsync(vdfObj).ConfigureAwait(false);
+    var (stats, achs, groups) = await AppStats.Instance.ParseStatsSchemaAsync(vdfObj).ConfigureAwait(false);
 
     await gseGen.Setup(baseFolder).ConfigureAwait(false);
     gseGen.SaveStats(stats);
     await gseGen.SaveAchievements(achs.AsReadOnly());
+    uint appid = 0;
+    if (vdfObj.Count > 0 && uint.TryParse(vdfObj.First().Key, out var parsedAppId))
+    {
+      appid = parsedAppId;
+    }
+    await gseGen.SaveAchievementGroupsAsync(appid, groups.AsReadOnly());
 
     Log.Instance.Write(Log.Kind.Success, $"Done");
   }

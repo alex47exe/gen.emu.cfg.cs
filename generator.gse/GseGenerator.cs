@@ -34,11 +34,12 @@ public class GseGenerator : IGenerator
 
   }
 
-  const string ACHIEVEMENT_IMAGE_FOLDER_NAME = "ach_images";
-  const string ACHIEVEMENT_IMAGE_LOCKED_FOLDER_NAME = "locked";
+  const string ACHIEVEMENT_IMAGE_FOLDER_NAME = "img";
 
   const string DEFAULT_ACH_ICON_RSRC_UNLOCKED = "ach_unlocked_default.jpg";
   const string DEFAULT_ACH_ICON_RSRC_LOCKED = "ach_locked_default.jpg";
+  const string DEFAULT_ACH_ICON_UNLOCKED_NAME = "steam_default_icon_unlocked.jpg";
+  const string DEFAULT_ACH_ICON_LOCKED_NAME = "steam_default_icon_locked.jpg";
 
   AppInfoModel appInfoModel = default!;
 
@@ -51,7 +52,6 @@ public class GseGenerator : IGenerator
   string modsFolder = string.Empty;
   string modsImagesFolder = string.Empty;
   string achievementsImagesFolder = string.Empty;
-  string achievementsImagesLockedFolder = string.Empty;
 
   List<string> supportedLangs = [];
 
@@ -106,7 +106,6 @@ public class GseGenerator : IGenerator
     modsFolder = Path.Combine(settingsFolder, "mods");
     modsImagesFolder = Path.Combine(settingsFolder, "mod_images");
     achievementsImagesFolder = Path.Combine(settingsFolder, ACHIEVEMENT_IMAGE_FOLDER_NAME);
-    achievementsImagesLockedFolder = Path.Combine(achievementsImagesFolder, ACHIEVEMENT_IMAGE_LOCKED_FOLDER_NAME);
 
     return Task.CompletedTask;
   }
@@ -117,6 +116,7 @@ public class GseGenerator : IGenerator
 
     SaveAppid();
     var invTask = SaveAchievements(appInfoModel.StatsAndAchievements.Achievements);
+    var groupsTask = SaveAchievementGroupsAsync(appInfoModel.AppId, appInfoModel.StatsAndAchievements.AchievementGroups);
     SaveInventory();
     SaveExtraInfo();
     SaveDepots();
@@ -129,7 +129,7 @@ public class GseGenerator : IGenerator
     SaveStats(appInfoModel.StatsAndAchievements.Stats);
     ProcessCmdlineArgs();
 
-    await invTask.ConfigureAwait(false);
+    await Task.WhenAll(invTask, groupsTask).ConfigureAwait(false);
     
   }
 
@@ -171,7 +171,6 @@ public class GseGenerator : IGenerator
     modsFolder = string.Empty;
     modsImagesFolder = string.Empty;
     achievementsImagesFolder = string.Empty;
-    achievementsImagesLockedFolder = string.Empty;
 
     supportedLangs.Clear();
 
@@ -219,10 +218,18 @@ public class GseGenerator : IGenerator
 
   public void SaveStats(IEnumerable<StatModel> statsModels)
   {
+    static long ParseGroupOrder(string group)
+    {
+      return long.TryParse(group, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+        ? parsed
+        : long.MaxValue;
+    }
+
     var stats = statsModels
       .Where(s => s.InternalName.Length > 0)
+      .OrderBy(s => ParseGroupOrder(s.SchemaGroup))
+      .ThenBy(s => s.Id)
       .ToList();
-    stats.Sort((a, b) => a.Id.CompareTo(b.Id));
 
     if (stats.Count == 0)
     {
@@ -231,6 +238,10 @@ public class GseGenerator : IGenerator
 
     static double ClampStatValue(double value, double min, double max)
     {
+      if (double.IsNaN(value))
+      {
+        return 0;
+      }
       if (double.IsNegativeInfinity(value) || value < min)
       {
         return min;
@@ -242,20 +253,36 @@ public class GseGenerator : IGenerator
       return value;
     }
 
+    static string FormatFloatStat(double value)
+    {
+      var str = value.ToString("0.0################", CultureInfo.InvariantCulture);
+      return str;
+    }
+
     var statsList = stats
       .Select(s =>
-        new JsonObject
+      {
+        bool isInt = StatType.Int == s.Type;
+        var defaultVal = isInt
+          ? ((long)ClampStatValue(s.DefaultValue, int.MinValue, int.MaxValue)).ToString(CultureInfo.InvariantCulture)
+          : FormatFloatStat(ClampStatValue(s.DefaultValue, float.MinValue, float.MaxValue));
+        var globalVal = isInt
+          ? ((long)ClampStatValue(s.GlobalTotalValue, long.MinValue, long.MaxValue)).ToString(CultureInfo.InvariantCulture)
+          : FormatFloatStat(ClampStatValue(s.GlobalTotalValue, double.MinValue, double.MaxValue));
+
+        var statObj = new JsonObject
         {
           ["name"] = s.InternalName,
           ["type"] = s.Type.GetEnumAttribute<EnumMemberAttribute, StatType>()?.Value,
-          ["default"] = StatType.Int == s.Type
-            ? ((int)ClampStatValue(s.DefaultValue, int.MinValue, int.MaxValue)).ToString(CultureInfo.InvariantCulture)
-            : ((float)ClampStatValue(s.DefaultValue, float.MinValue, float.MaxValue)).ToString(CultureInfo.InvariantCulture),
-          ["global"] = StatType.Int == s.Type // the steam API functions use int64 and double for this prop
-            ? ((long)ClampStatValue(s.GlobalTotalValue, long.MinValue, long.MaxValue)).ToString(CultureInfo.InvariantCulture)
-            : ((double)ClampStatValue(s.GlobalTotalValue, double.MinValue, double.MaxValue)).ToString(CultureInfo.InvariantCulture),
+          ["default"] = defaultVal,
+          ["global"] = globalVal,
+        };
+        if (!string.IsNullOrEmpty(s.SchemaGroup))
+        {
+          statObj["_group"] = s.SchemaGroup;
         }
-      )
+        return statObj;
+      })
       .ToList();
 
     if (statsList.Count != 0)
@@ -1174,39 +1201,53 @@ public class GseGenerator : IGenerator
       return JsonValue.Create(node.ToString())!;
   }
 
-  public Task SaveAchievements(IReadOnlyList<AchievementModel> achsModels)
+  public async Task SaveAchievements(IReadOnlyList<AchievementModel> achsModels)
   {
     if (achsModels.Count == 0)
     {
-      return Task.CompletedTask;
+      return;
+    }
+
+    static long ParseNumericOrder(string value)
+    {
+      return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+        ? parsed
+        : long.MaxValue;
     }
 
     bool needDefaultIconUnlocked = false;
     bool needDefaultIconLocked = false;
 
     List<JsonObject> achs = [];
-    foreach (var ach in achsModels.OrderBy(ach => ach.Id))
+    foreach (var ach in achsModels
+      .OrderBy(ach => ParseNumericOrder(ach.SchemaGroup))
+      .ThenBy(ach => ParseNumericOrder(ach.SchemaBit))
+      .ThenBy(ach => ach.Id))
     {
       string iconUnlockedName;
       if (string.IsNullOrEmpty(ach.IconUnlocked.Name))
       {
-        iconUnlockedName = DEFAULT_ACH_ICON_RSRC_UNLOCKED;
+        iconUnlockedName = DEFAULT_ACH_ICON_UNLOCKED_NAME;
         needDefaultIconUnlocked = true;
       }
       else
       {
-        iconUnlockedName = ach.IconUnlocked.NameOnDisk;
+        iconUnlockedName = string.IsNullOrEmpty(ach.IconUnlocked.NameOnDisk)
+          ? Utils.SanitizeFilename(ach.IconUnlocked.Name)
+          : ach.IconUnlocked.NameOnDisk;
       }
 
       string iconLockedName;
       if (string.IsNullOrEmpty(ach.IconLocked.Name))
       {
-        iconLockedName = DEFAULT_ACH_ICON_RSRC_LOCKED;
+        iconLockedName = DEFAULT_ACH_ICON_LOCKED_NAME;
         needDefaultIconLocked = true;
       }
       else
       {
-        iconLockedName = ach.IconLocked.NameOnDisk;
+        iconLockedName = string.IsNullOrEmpty(ach.IconLocked.NameOnDisk)
+          ? Utils.SanitizeFilename(ach.IconLocked.Name)
+          : ach.IconLocked.NameOnDisk;
       }
 
       var obj = new JsonObject
@@ -1214,15 +1255,22 @@ public class GseGenerator : IGenerator
         ["name"] = ach.InternalName,
         ["hidden"] = ach.IsHidden ? 1 : 0,
 
-        ["icon"] =
-          Path.Combine(ACHIEVEMENT_IMAGE_FOLDER_NAME, iconUnlockedName).Replace('\\', '/'),
-        ["icon_gray"] =
-          Path.Combine(ACHIEVEMENT_IMAGE_FOLDER_NAME, ACHIEVEMENT_IMAGE_LOCKED_FOLDER_NAME, iconLockedName).Replace('\\', '/'),
+        ["icon"] = $"{ACHIEVEMENT_IMAGE_FOLDER_NAME}/{iconUnlockedName}",
+        ["icon_gray"] = $"{ACHIEVEMENT_IMAGE_FOLDER_NAME}/{iconLockedName}",
 
         ["displayName"] = EnsureStringsNode(ach.FriendlyNameTranslations),
         ["description"] = EnsureStringsNode(ach.DescriptionTranslations),
-
       };
+
+      if (!string.IsNullOrEmpty(ach.SchemaGroup))
+      {
+        obj["_group"] = ach.SchemaGroup;
+      }
+      if (!string.IsNullOrEmpty(ach.SchemaBit))
+      {
+        obj["_bit"] = ach.SchemaBit;
+      }
+
       if (ach.ProgressDetails is not null)
       {
         var progressJsonNode = ach.ProgressDetails.DeepClone();
@@ -1231,18 +1279,25 @@ public class GseGenerator : IGenerator
           var progressObj = progressJsonNode.AsObject();
           if (progressObj.TryGetPropertyValue("min_val", out var minValJsonNode))
           {
-            progressObj["min_val"] = minValJsonNode?.ToString();
+            progressObj["min_val"] = minValJsonNode?.ToString() ?? "0";
           }
           if (progressObj.TryGetPropertyValue("max_val", out var maxValJsonNode))
           {
-            progressObj["max_val"] = maxValJsonNode?.ToString();
+            progressObj["max_val"] = maxValJsonNode?.ToString() ?? "0";
           }
+          if (progressObj.TryGetPropertyValue("value", out var valueNode) && valueNode is JsonObject valueObj)
+          {
+            if (!valueObj.ContainsKey("operation"))
+            {
+              valueObj["operation"] = "statvalue";
+            }
+          }
+          obj["progress"] = progressJsonNode;
         }
         else
         {
           Log.Instance.Write(Log.Kind.Error, $"achievement '{ach.InternalName}' progress details is found, but it's not a JSON object");
         }
-        obj["progress"] = progressJsonNode;
       }
 
       achs.Add(obj);
@@ -1251,67 +1306,140 @@ public class GseGenerator : IGenerator
     Directory.CreateDirectory(settingsFolder);
     Utils.WriteJson(achs, Path.Combine(settingsFolder, "achievements.json"));
 
+    var myType = typeof(GseGenerator);
     if (needDefaultIconUnlocked)
     {
       Log.Instance.Write(Log.Kind.Debug, $"one of the achievements is missing unlocked icon, adding default one");
       Directory.CreateDirectory(achievementsImagesFolder);
-      var myType = typeof(GseGenerator);
       var iconRsrcName = $"{myType.Namespace}.Assets.{DEFAULT_ACH_ICON_RSRC_UNLOCKED}";
       var iconStream = myType.Assembly.GetManifestResourceStream(iconRsrcName)
         ?? throw new InvalidDataException($"missing resource for default unlocked achievement icon");
-      using var fs = new FileStream(Path.Combine(achievementsImagesFolder, DEFAULT_ACH_ICON_RSRC_UNLOCKED), FileMode.Create, FileAccess.Write);
+      using var fs = new FileStream(Path.Combine(achievementsImagesFolder, DEFAULT_ACH_ICON_UNLOCKED_NAME), FileMode.Create, FileAccess.Write);
       iconStream.CopyTo(fs);
     }
 
     if (needDefaultIconLocked)
     {
       Log.Instance.Write(Log.Kind.Debug, $"one of the achievements is missing locked icon, adding default one");
-      Directory.CreateDirectory(achievementsImagesLockedFolder);
-      var myType = typeof(GseGenerator);
+      Directory.CreateDirectory(achievementsImagesFolder);
       var iconRsrcName = $"{myType.Namespace}.Assets.{DEFAULT_ACH_ICON_RSRC_LOCKED}";
       var iconStream = myType.Assembly.GetManifestResourceStream(iconRsrcName)
         ?? throw new InvalidDataException($"missing resource for default locked achievement icon");
-      using var fs = new FileStream(Path.Combine(achievementsImagesLockedFolder, DEFAULT_ACH_ICON_RSRC_LOCKED), FileMode.Create, FileAccess.Write);
+      using var fs = new FileStream(Path.Combine(achievementsImagesFolder, DEFAULT_ACH_ICON_LOCKED_NAME), FileMode.Create, FileAccess.Write);
       iconStream.CopyTo(fs);
     }
 
-    var iconsUnlocked = achsModels.Select(ach => ach.IconUnlocked);
-    var iconsLocked = achsModels.Select(ach => ach.IconLocked);
+    var icons = achsModels
+      .SelectMany(ach => new[] { ach.IconUnlocked, ach.IconLocked })
+      .Where(ico => ico.Data.Count > 0 && !string.IsNullOrEmpty(ico.NameOnDisk))
+      .GroupBy(ico => ico.NameOnDisk)
+      .Select(group => group.First());
 
-    Task iconsUnlockedTask = Task.CompletedTask;
-    Task iconsLockedTask = Task.CompletedTask;
-
-    if (iconsUnlocked.Any(ico => ico.Data.Count > 0))
+    if (icons.Any())
     {
       Directory.CreateDirectory(achievementsImagesFolder);
-      iconsUnlockedTask = Utils.ParallelJobsAsync(iconsUnlocked, async (item, _, _, ct) =>
+      await Utils.ParallelJobsAsync(icons, async (item, _, _, ct) =>
       {
-        if (item.Data.Count == 0)
-        {
-          return;
-        }
-
         var filepath = Path.Combine(achievementsImagesFolder, item.NameOnDisk);
         await File.WriteAllBytesAsync(filepath, [.. item.Data], ct).ConfigureAwait(false);
-      }, 30, 5);
+      }, 30, 5).ConfigureAwait(false);
     }
-    
-    if (iconsLocked.Any(ico => ico.Data.Count > 0))
+  }
+
+  public async Task SaveAchievementGroupsAsync(uint appid, IReadOnlyList<AchievementGroupModel> groups)
+  {
+    static long ParseGroupId(string groupId)
     {
-      Directory.CreateDirectory(achievementsImagesLockedFolder);
-      iconsLockedTask = Utils.ParallelJobsAsync(iconsLocked, async (item, _, _, ct) =>
+      return long.TryParse(groupId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+        ? parsed
+        : long.MaxValue;
+    }
+
+    Directory.CreateDirectory(settingsFolder);
+    var setsPath = Path.Combine(settingsFolder, "achievements.sets.json");
+    var shPath = Path.Combine(settingsFolder, "achievements.sh.json");
+
+    var orderedGroups = groups
+      .OrderBy(g => g.Order)
+      .ThenBy(g => ParseGroupId(g.GroupId))
+      .ToList();
+
+    if (orderedGroups.Count > 0)
+    {
+      var groupsArray = new JsonArray();
+      foreach (var group in orderedGroups)
       {
-        if (item.Data.Count == 0)
+        var namesArray = new JsonArray();
+        foreach (var apiName in group.AchievementApiNames)
         {
-          return;
+          namesArray.Add((JsonNode)JsonValue.Create(apiName)!);
         }
 
-        var filepath = Path.Combine(achievementsImagesLockedFolder, item.NameOnDisk);
-        await File.WriteAllBytesAsync(filepath, [.. item.Data], ct).ConfigureAwait(false);
-      }, 30, 5);
-    }
+        var groupObj = new JsonObject
+        {
+          ["groupid"] = group.GroupId,
+          ["name"] = group.Name?.DeepClone() ?? JsonValue.Create(string.Empty),
+          ["order"] = group.Order,
+          ["achievementApiNames"] = namesArray,
+        };
+        if (group.DlcAppId is not null)
+        {
+          groupObj["dlcappid"] = group.DlcAppId.Value;
+        }
+        groupsArray.Add((JsonNode)groupObj);
+      }
 
-    return Task.WhenAll(iconsUnlockedTask, iconsLockedTask);
+      Utils.WriteJson(groupsArray, setsPath);
+      File.AppendAllText(setsPath, "\n", Utils.Utf8EncodingNoBom);
+      if (File.Exists(shPath))
+      {
+        File.Delete(shPath);
+      }
+    }
+    else
+    {
+      if (File.Exists(setsPath))
+      {
+        File.Delete(setsPath);
+      }
+
+      if (appid != 0)
+      {
+        await FetchSteamHuntersGroupsAsync(appid, shPath).ConfigureAwait(false);
+      }
+    }
+  }
+
+  async Task FetchSteamHuntersGroupsAsync(uint appid, string outputPath)
+  {
+    try
+    {
+      using var http = new System.Net.Http.HttpClient
+      {
+        Timeout = TimeSpan.FromSeconds(20),
+      };
+      http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
+      http.DefaultRequestHeaders.TryAddWithoutValidation("X-Requested-With", "Steam");
+      http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/89.0.142.86 Safari/537.36");
+
+      var url = $"https://steamhunters.com/api/GetAchievementGroups/v1?appid={appid}";
+      var response = await http.GetStringAsync(url).ConfigureAwait(false);
+      var data = JsonNode.Parse(response);
+      var groups = data.GetKeyIgnoreCase("groups").ToArraySafe();
+      if (groups.Count == 0)
+      {
+        Log.Instance.Write(Log.Kind.Warning, $"No SteamHunters achievement groups for appid {appid}");
+        return;
+      }
+
+      Utils.WriteJson(data, outputPath);
+      File.AppendAllText(outputPath, "\n", Utils.Utf8EncodingNoBom);
+      Log.Instance.Write(Log.Kind.Success, $"Found [{groups.Count}] SteamHunters achievement group(s)");
+    }
+    catch (Exception ex)
+    {
+      Log.Instance.Write(Log.Kind.Warning, $"Couldn't retrieve SteamHunters groups for appid {appid}: {ex.Message}");
+    }
   }
 
 }

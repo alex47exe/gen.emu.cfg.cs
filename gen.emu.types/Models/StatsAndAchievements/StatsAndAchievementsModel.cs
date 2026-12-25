@@ -19,4 +19,7 @@ public class StatsAndAchievementsModel
   [JsonInclude]
   public IReadOnlyList<AchievementModel> Achievements { get; private set; } = new List<AchievementModel>();
 
+  [JsonInclude]
+  public IReadOnlyList<AchievementGroupModel> AchievementGroups { get; private set; } = new List<AchievementGroupModel>();
+
 }

@@ -28,6 +28,7 @@ public class AppStats
     Float = 2,
     AverageRate = 3, // used by appids: 480, 500, 207140
     Map = 4, // achievements
+    GroupAchievements = 5,
   }
 
   static bool TryParseStatType(JsonNode? obj, out VdfStatType statType)
@@ -51,6 +52,7 @@ public class AppStats
         case VdfStatType.Float:
         case VdfStatType.AverageRate:
         case VdfStatType.Map:
+        case VdfStatType.GroupAchievements:
           statType = (VdfStatType)num;
           return true;
         default:
@@ -74,6 +76,9 @@ public class AppStats
           break;
         case "ACHIEVEMENTS":
           statType = VdfStatType.Map;
+          break;
+        case "GROUPACHIEVEMENTS":
+          statType = VdfStatType.GroupAchievements;
           break;
         default:
           statType = default;
@@ -104,6 +109,17 @@ public class AppStats
 
     statType = default;
     return false;
+  }
+
+  static bool TryParseStatType(JsonObject statObj, out VdfStatType statType)
+  {
+    return TryParseStatType(statObj.GetKeyIgnoreCase("type"), out statType)
+      || TryParseStatType(statObj.GetKeyIgnoreCase("type_int"), out statType);
+  }
+
+  static bool IsAchievementContainer(VdfStatType statType)
+  {
+    return statType is VdfStatType.Map or VdfStatType.GroupAchievements;
   }
 
   static bool TryParseStatNumericValue(JsonNode? statVal, out double val)
@@ -199,7 +215,8 @@ public class AppStats
   }
 
   public async Task<(
-    JsonObject OriginalSchema, IReadOnlyList<StatModel> Stats, IReadOnlyList<AchievementModel> Achievements
+    JsonObject OriginalSchema, IReadOnlyList<StatModel> Stats,
+    IReadOnlyList<AchievementModel> Achievements, IReadOnlyList<AchievementGroupModel> AchievementGroups
   )> GetUserStatsAsync(uint appid, ulong userid)
   {
     // now get an instance of our custom handler
@@ -228,11 +245,14 @@ public class AppStats
 
     var stats = await ParseStatsAsync(statsObjs, appid).ConfigureAwait(false);
     var achs = ParseAchievements(statsObjs);
+    var groups = ParseAchievementGroups(jobj, achs);
 
-    return (jobj, stats, achs);
+    return (jobj, stats, achs, groups);
   }
 
-  public async Task<(IList<StatModel> Stats, IList<AchievementModel> Achievements)> ParseStatsSchemaAsync(JsonObject vdfObj)
+  public async Task<(
+    IList<StatModel> Stats, IList<AchievementModel> Achievements, IList<AchievementGroupModel> AchievementGroups
+  )> ParseStatsSchemaAsync(JsonObject vdfObj)
   {
     var statsObjs = vdfObj
       // SelectMany will expand each json object to list of key-value pair
@@ -240,7 +260,8 @@ public class AppStats
 
     var stats = await ParseStatsAsync(statsObjs).ConfigureAwait(false);
     var achs = ParseAchievements(statsObjs);
-    return (stats, achs);
+    var groups = ParseAchievementGroups(vdfObj, achs);
+    return (stats, achs, groups);
   }
 
   public Task DownloadAchievementsIconsAsync(IEnumerable<AchievementModel> achievements, uint appid, CancellationToken cancelToken = default)
@@ -320,10 +341,9 @@ public class AppStats
         continue;
       }
 
-      var statTypeProp = statObj.GetKeyIgnoreCase("type");
-      if (!TryParseStatType(statTypeProp, out var statType))
+      if (!TryParseStatType(statObj, out var statType))
       {
-        Log.Instance.Write(Log.Kind.Error, $"Unknown stat type '{statTypeProp}'");
+        Log.Instance.Write(Log.Kind.Error, $"Unknown stat type '{statObj.GetKeyIgnoreCase("type", "type_int")}'");
         continue;
       }
       StatType? type = null;
@@ -339,10 +359,11 @@ public class AppStats
           type = StatType.AverageRate;
           break;
         case VdfStatType.Map:
+        case VdfStatType.GroupAchievements:
           // ignored
           break;
         default:
-          Log.Instance.Write(Log.Kind.Error, $"Unknown stat type '{statTypeProp}'");
+          Log.Instance.Write(Log.Kind.Error, $"Unknown stat type '{statObj.GetKeyIgnoreCase("type", "type_int")}'");
           break;
       }
 
@@ -365,6 +386,7 @@ public class AppStats
       }
       StatModel stat = new()
       {
+        SchemaGroup = kv.Key,
         InternalName = name,
         FriendlyDisplayName = statObj.GetKeyIgnoreCase("display", "name").ToStringSafe(),
         DefaultValue = defaultStatValue,
@@ -509,68 +531,158 @@ public class AppStats
 
   List<AchievementModel> ParseAchievements(IEnumerable<KeyValuePair<string, JsonNode?>> statsObjs)
   {
-    var achs = statsObjs
-      .Where(kv => TryParseStatType(kv.Value.GetKeyIgnoreCase("type"), out var statType) && VdfStatType.Map == statType)
-      .SelectMany(kv => kv.Value.GetKeyIgnoreCase("bits").ToObjSafe());
-
     List<AchievementModel> results = [];
-    foreach (var kv in achs)
+    foreach (var container in statsObjs)
     {
-      var achObj = kv.Value.ToObjSafe();
-      var name = achObj.GetKeyIgnoreCase("name").ToStringSafe();
-      if (string.IsNullOrEmpty(name))
+      var containerObj = container.Value.ToObjSafe();
+      if (!TryParseStatType(containerObj, out var statType) || !IsAchievementContainer(statType))
       {
         continue;
       }
 
-      var ach = new AchievementModel
+      foreach (var kv in containerObj.GetKeyIgnoreCase("bits").ToObjSafe())
       {
-        InternalName = name,
-        IsHidden = achObj.GetKeyIgnoreCase("display", "hidden").ToBoolSafe(),
-      };
-
-
-      {
-        var idProp = achObj.GetKeyIgnoreCase("bit");
-        if (idProp is not null)
+        var achObj = kv.Value.ToObjSafe();
+        var name = achObj.GetKeyIgnoreCase("name").ToStringSafe();
+        if (string.IsNullOrEmpty(name))
         {
-          ach.Id = (int)idProp.ToNumSafe();
+          continue;
         }
-        else if (int.TryParse(kv.Key, CultureInfo.InvariantCulture, out var idKey))
-        {
-          ach.Id = idKey;
-        }
-        else
-        {
-          Log.Instance.Write(Log.Kind.Error, $"Achievement '{name}' is missing an ID!");
-        }
-      }
 
-      {
-        ach.FriendlyNameTranslations = achObj.GetKeyIgnoreCase("display", "name") ?? string.Empty;
-      }
-      
-      {
-        ach.DescriptionTranslations = achObj.GetKeyIgnoreCase("display", "desc") ?? string.Empty;
-      }
-      
-      {
-        var progressProp = achObj.GetKeyIgnoreCase("progress");
-        ach.ProgressDetails = progressProp is null ? null : progressProp.ToObjSafe();
-      }
-      
-      {
-        ach.IconUnlocked.Name = achObj.GetKeyIgnoreCase("display", "icon").ToStringSafe();
-        ach.IconUnlocked.NameOnDisk = Utils.SanitizeFilename(ach.IconUnlocked.Name);
+        var ach = new AchievementModel
+        {
+          InternalName = name,
+          IsHidden = achObj.GetKeyIgnoreCase("display", "hidden").ToBoolSafe(),
+          SchemaGroup = container.Key,
+          SchemaBit = kv.Key,
+          GroupId = achObj.GetKeyIgnoreCase("groupid").ToStringSafe(),
+        };
 
-        ach.IconLocked.Name = achObj.GetKeyIgnoreCase("display", "icon_gray").ToStringSafe();
-        ach.IconLocked.NameOnDisk = Utils.SanitizeFilename(ach.IconLocked.Name);
+        {
+          var idProp = achObj.GetKeyIgnoreCase("bit");
+          if (idProp is not null)
+          {
+            ach.Id = (int)idProp.ToNumSafe();
+          }
+          else if (int.TryParse(kv.Key, CultureInfo.InvariantCulture, out var idKey))
+          {
+            ach.Id = idKey;
+          }
+          else
+          {
+            Log.Instance.Write(Log.Kind.Error, $"Achievement '{name}' is missing an ID!");
+          }
+        }
+
+        {
+          ach.FriendlyNameTranslations = achObj.GetKeyIgnoreCase("display", "name") ?? string.Empty;
+        }
+
+        {
+          ach.DescriptionTranslations = achObj.GetKeyIgnoreCase("display", "desc") ?? string.Empty;
+        }
+
+        {
+          var progressProp = achObj.GetKeyIgnoreCase("progress");
+          ach.ProgressDetails = progressProp?.ToObjSafe();
+        }
+
+        {
+          ach.IconUnlocked.Name = achObj.GetKeyIgnoreCase("display", "icon").ToStringSafe();
+          ach.IconUnlocked.NameOnDisk = Utils.SanitizeFilename(ach.IconUnlocked.Name);
+
+          var iconGray = achObj.GetKeyIgnoreCase("display", "icon_gray");
+          if (iconGray is null)
+          {
+            iconGray = achObj.GetKeyIgnoreCase("display", "icongray");
+          }
+          ach.IconLocked.Name = iconGray.ToStringSafe();
+          ach.IconLocked.NameOnDisk = Utils.SanitizeFilename(ach.IconLocked.Name);
+        }
+
+        results.Add(ach);
       }
-      
-      results.Add(ach);
     }
 
     return results;
+  }
+
+  List<AchievementGroupModel> ParseAchievementGroups(JsonObject vdfObj, IEnumerable<AchievementModel> achievements)
+  {
+    List<AchievementGroupModel> groups = [];
+    foreach (var appNode in vdfObj)
+    {
+      var groupsObj = appNode.Value.GetKeyIgnoreCase("groups").ToObjSafe();
+      foreach (var kv in groupsObj)
+      {
+        var groupObj = kv.Value.ToObjSafe();
+        if (groupObj.Count == 0)
+        {
+          continue;
+        }
+
+        long fallbackOrder = long.TryParse(kv.Key, CultureInfo.InvariantCulture, out var keyOrder)
+          ? keyOrder
+          : groups.Count;
+        var order = TryParseGroupInt(groupObj.GetKeyIgnoreCase("order"), fallbackOrder);
+
+        var group = new AchievementGroupModel
+        {
+          GroupId = kv.Key,
+          Name = groupObj.GetKeyIgnoreCase("name")?.DeepClone() ?? string.Empty,
+          Order = (int)Math.Clamp(order, int.MinValue, int.MaxValue),
+        };
+
+        if (groupObj.TryGetPropertyValue("dlcappid", out var dlcAppIdNode))
+        {
+          var dlcAppId = TryParseGroupInt(dlcAppIdNode, 0);
+          if (dlcAppId > 0 && dlcAppId <= uint.MaxValue)
+          {
+            group.DlcAppId = (uint)dlcAppId;
+          }
+        }
+
+        groups.Add(group);
+      }
+    }
+
+    foreach (var ach in achievements)
+    {
+      if (string.IsNullOrEmpty(ach.GroupId))
+      {
+        continue;
+      }
+
+      var group = groups.Find(g => g.GroupId.Equals(ach.GroupId, StringComparison.OrdinalIgnoreCase));
+      if (group is not null)
+      {
+        if (group.AchievementApiNames is not List<string> names)
+        {
+          names = [.. group.AchievementApiNames];
+          group.AchievementApiNames = names;
+        }
+        names.Add(ach.InternalName);
+      }
+    }
+
+    return groups;
+  }
+
+  static long TryParseGroupInt(JsonNode? node, long fallback)
+  {
+    if (node is null)
+    {
+      return fallback;
+    }
+
+    if (node.TryConvertToNum(out var num))
+    {
+      return (long)num;
+    }
+
+    return long.TryParse(node.ToStringSafe(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+      ? parsed
+      : fallback;
   }
 
   static readonly string[] iconsBaseUrls = [

@@ -25,6 +25,12 @@ public class AchievementModel
 
   public bool IsHidden { get; set; } = false;
 
+  public string SchemaGroup { get; set; } = string.Empty;
+
+  public string SchemaBit { get; set; } = string.Empty;
+
+  public string GroupId { get; set; } = string.Empty;
+
   [JsonInclude]
   public MediaAssetItemModel IconUnlocked { get; private set; } = new();
 
