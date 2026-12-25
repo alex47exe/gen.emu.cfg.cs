@@ -415,11 +415,10 @@ public class GseGenerator : IGenerator
     }
 
     Directory.CreateDirectory(settingsFolder);
-    IniFile.AppendLinesToSection(
-      appFile,
-      "app::dlcs",
-      dlcs.Select(d => $"{d.Key}={d.Value}")
-    );
+    foreach (var dlc in dlcs)
+    {
+      IniFile.SetValue(appFile, "app::dlcs", dlc.Key, dlc.Value);
+    }
   }
 
   void SaveUfs(string platform, string iniSectionSuffix)
