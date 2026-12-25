@@ -47,7 +47,7 @@ Python-style switches are normalized to the equivalent options:
 | `-def1` … `-def5` | choose `_DEFAULT/<preset>` folder |
 | `-name`, `-clr`, `-rel_out`, `-rel_raw` | output folder naming, cleanup and relative modes |
 | `-anon`, `-tok`, `-find` | anonymous login, persist token, appid search |
-| `-img`, `-scr`, `-vids_low`, `-vids_max` | media downloads |
+| `-img`, `-scr`, `-vids_low`, `-vids_max`, `-scx` | media downloads, Screenshots, videos and Steam Card Exchange assets |
 | `-cdx`, `-cdx_sc`, `-cdx_all`, `-rne`, `-rne_steak`, `-rne_sc`, `-rne_all` | CODEX/RUNE configs |
 | `-tenoke`/`-tnk`, `-onlinefix`/`-onfix`, `-ali213`, `-creamapi`/`-cream`, `-smokeapi`, `-smoke`/`-smoke_v5`, `-smoke_all` | extra emulator configs |
 | `-emu_all` | all extra emulator configs |

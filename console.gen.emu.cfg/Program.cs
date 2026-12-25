@@ -22,6 +22,7 @@ IGenerator[] generators = [
   new ExtraEmulatorsGenerator(),
   new AchievementWatcherGenerator(),
   new MediaAssetsGenerator(),
+  new ScxGenerator(),
 ];
 
 ToolArgs.Instance.ParseCmdline(args);
